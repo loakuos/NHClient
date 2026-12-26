@@ -1,0 +1,140 @@
+name: Build & Package Unsigned IPA
+
+on:
+  push:
+    branches: [ main, master ]
+    tags:
+      - 'v*'
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-test:
+    name: Build, Test & Package IPA (Xcode 26)
+    runs-on: macos-26
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodebuild -version
+
+      - name: Generate Xcode project
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [[ "${GITHUB_REF_TYPE}" == "tag" && "${GITHUB_REF_NAME}" == v* ]]; then
+            sed -i '' "s/MARKETING_VERSION: \"[^\"]*\"/MARKETING_VERSION: \"${VERSION}\"/" project.yml
+            sed -i '' "s/CURRENT_PROJECT_VERSION: \"[^\"]*\"/CURRENT_PROJECT_VERSION: \"${GITHUB_RUN_NUMBER}\"/" project.yml
+          fi
+          xcodegen generate
+
+      - name: Resolve Swift Packages
+        run: |
+          xcodebuild -resolvePackageDependencies \
+            -project NHClient.xcodeproj \
+            -scheme NHClient
+
+      - name: Run Unit Tests on iOS Simulator
+        run: |
+          SIM_UDID=$(xcrun simctl list devices available -j | python3 -c "
+          import json, sys
+          data = json.load(sys.stdin)
+          for runtime, devs in sorted(data.get('devices', {}).items(), reverse=True):
+              if 'iOS' not in runtime:
+                  continue
+              for d in devs:
+                  if d.get('isAvailable') and 'iPhone' in d.get('name', ''):
+                      print(d['udid'])
+                      sys.exit(0)
+          sys.exit(1)
+          ")
+          echo "Using Simulator UDID: ${SIM_UDID}"
+          xcodebuild test \
+            -project NHClient.xcodeproj \
+            -scheme NHClient \
+            -destination "platform=iOS Simulator,id=${SIM_UDID}" \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Archive Unsigned iOS App
+        run: |
+          xcodebuild archive \
+            -project NHClient.xcodeproj \
+            -scheme NHClient \
+            -sdk iphoneos \
+            -configuration Release \
+            -archivePath build/NHClient.xcarchive \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGN_ENTITLEMENTS="" \
+            CODE_SIGN_STYLE=Manual
+
+      - name: Package Unsigned IPA
+        run: |
+          mkdir -p build/Payload
+          cp -r build/NHClient.xcarchive/Products/Applications/NHClient.app build/Payload/
+          rm -rf build/Payload/NHClient.app/_CodeSignature
+          cd build
+          zip -qry NHClient.ipa Payload
+          ls -lh NHClient.ipa
+
+      - name: Upload Unsigned IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NHClient-unsigned-ipa
+          path: build/NHClient.ipa
+          retention-days: 30
+
+      - name: Publish GitHub Release & Update AltStore Source
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#v}"
+          IPA_NAME="NHClient-${TAG}.ipa"
+          cp build/NHClient.ipa "build/${IPA_NAME}"
+          IPA_SIZE=$(stat -f%z "build/${IPA_NAME}")
+          RELEASE_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          DOWNLOAD_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${IPA_NAME}"
+          ICON_URL="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/master/docs/icon.png"
+
+          python3 - <<PY
+          import json, pathlib
+          p = pathlib.Path("docs/apps.json")
+          data = json.loads(p.read_text())
+          app = data["apps"][0]
+          app["iconURL"] = "${ICON_URL}"
+          entry = {
+              "version": "${VERSION}",
+              "date": "${RELEASE_DATE}",
+              "localizedDescription": "Release ${TAG} — Native iOS 26 Liquid Glass remake of NClientV3.",
+              "downloadURL": "${DOWNLOAD_URL}",
+              "size": int("${IPA_SIZE}"),
+              "minOSVersion": "26.0"
+          }
+          versions = [v for v in app.get("versions", []) if v.get("version") != "${VERSION}"]
+          versions.insert(0, entry)
+          app["versions"] = versions
+          p.write_text(json.dumps(data, indent=2) + "\n")
+          PY
+
+          gh release create "${TAG}" "build/${IPA_NAME}" \
+            --title "NHClient ${TAG}" \
+            --generate-notes || gh release upload "${TAG}" "build/${IPA_NAME}" --clobber
+
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add docs/apps.json
+          git diff --cached --quiet || (git commit -m "chore: update AltStore source for ${TAG}" && git push origin HEAD:master)

@@ -1,0 +1,25 @@
+{
+  "name": "NHClient Sideload Source",
+  "identifier": "com.nhclient.ios.source",
+  "subtitle": "Unofficial iOS 26 Liquid Glass remake of NClientV3",
+  "apps": [
+    {
+      "name": "NHClient",
+      "bundleIdentifier": "com.nhclient.ios",
+      "developerName": "NHClient Contributors",
+      "subtitle": "Native iOS 26 Liquid Glass client",
+      "localizedDescription": "Complete native iOS 26+ SwiftUI Liquid Glass remake of maxwai/NClientV3 for self-sideloading via AltStore, SideStore, Sideloadly, LiveContainer, or TrollStore.",
+      "iconURL": "",
+      "tintColor": "#ED2553",
+      "category": "entertainment",
+      "versions": [],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {
+          "NSFaceIDUsageDescription": "Unlock NHClient using Face ID or Touch ID.",
+          "NSPhotoLibraryAddUsageDescription": "Save gallery pages to your Photo Library."
+        }
+      }
+    }
+  ]
+}
