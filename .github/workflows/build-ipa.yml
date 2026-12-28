@@ -15,7 +15,7 @@ permissions:
 jobs:
   build-and-test:
     name: Build, Test & Package IPA (Xcode 26)
-    runs-on: macos-26
+    runs-on: macos-latest
 
     steps:
       - name: Checkout repository
